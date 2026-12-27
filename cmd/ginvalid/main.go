@@ -148,7 +148,7 @@ func main() {
 
 	// TODO: Create missing directories defined in cfg
 
-	err = log.Init()
+	err = log.Init(srvcfg.Dir.Log, srvcfg.Label.LogFile, srvcfg.Settings.LogSize)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "[Error] opening logfile '%s'\n", err.Error())
 		os.Exit(-1)

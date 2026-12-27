@@ -2,53 +2,60 @@ package log
 
 import (
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"path/filepath"
-
-	"github.com/G-Node/gin-valid/internal/config"
 )
 
 var logfile *os.File
+var logSize int
 var logger *log.Logger
 
-// trim reduces the size of a file to the provided filesize.
-// It reads the contents and writes them back, removing the
-// initial bytes to fit the limit. If any error occurs, it returns silently.
-func trim(file *os.File, filesize int) {
-	filestat, err := file.Stat()
-	if err != nil {
-		return
+// trim keeps only the last limit bytes of the log.
+func trim(file *os.File, limit int) error {
+	info, err := file.Stat()
+	if err != nil || info.Size() <= int64(limit) {
+		return err
 	}
-	if filestat.Size() < int64(filesize) {
-		return
+	tail := make([]byte, limit)
+	if _, err := file.ReadAt(tail, info.Size()-int64(limit)); err != nil {
+		return err
 	}
-	contents := make([]byte, filestat.Size())
-	nbytes, err := file.ReadAt(contents, 0)
-	if err != nil {
-		return
+	if _, err := file.WriteAt(tail, 0); err != nil {
+		return err
 	}
-	_ = file.Truncate(0)
-	_, _ = file.Write(contents[nbytes-filesize : nbytes])
+	return file.Truncate(int64(limit))
 }
 
 // Init initialises log file and logger.
-func Init() error {
-	srvcfg := config.Read()
-
+// The size limit in bytes is applied on startup and on Close.
+func Init(dir, filename string, size int) error {
+	if size < 0 {
+		return fmt.Errorf("negative log size: %d", size)
+	}
 	// Make sure the path to the logfile exists
-	err := os.MkdirAll(srvcfg.Dir.Log, os.ModePerm)
+	err := os.MkdirAll(dir, os.ModePerm)
 	if err != nil {
 		return err
 	}
 
-	fp := filepath.Join(srvcfg.Dir.Log, srvcfg.Label.LogFile)
-	logfile, err := os.OpenFile(fp, os.O_RDWR|os.O_APPEND|os.O_CREATE, 0644)
+	fp := filepath.Join(dir, filename)
+	// An append-only handle cannot truncate the file on Windows.
+	file, err := os.OpenFile(fp, os.O_RDWR|os.O_CREATE, 0644)
 	if err != nil {
 		return err
 	}
 
-	trim(logfile, srvcfg.Settings.LogSize)
+	if err := trim(file, size); err != nil {
+		_ = file.Close()
+		return err
+	}
+	if _, err := file.Seek(0, io.SeekEnd); err != nil {
+		_ = file.Close()
+		return err
+	}
+	logfile, logSize = file, size
 
 	logger = log.New(logfile, "", 0)
 	Write("\n")
@@ -79,10 +86,13 @@ func ShowWrite(fmtstr string, args ...interface{}) {
 
 // Close trims and closes the log file, errors are ignored.
 func Close() {
-	srvcfg := config.Read()
+	if logfile == nil {
+		return
+	}
 
 	Write("=== LOGEND ===")
-	trim(logfile, srvcfg.Settings.LogSize)
+	_ = trim(logfile, logSize)
 
 	_ = logfile.Close()
+	logfile = nil
 }
