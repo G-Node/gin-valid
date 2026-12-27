@@ -2,6 +2,7 @@ package log
 
 import (
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"path/filepath"
@@ -11,29 +12,28 @@ var logfile *os.File
 var logSize int
 var logger *log.Logger
 
-// trim reduces the size of a file to the provided filesize.
-// It reads the contents and writes them back, removing the
-// initial bytes to fit the limit. If any error occurs, it returns silently.
-func trim(file *os.File, filesize int) {
-	filestat, err := file.Stat()
-	if err != nil {
-		return
+// trim keeps only the last limit bytes of the log.
+func trim(file *os.File, limit int) error {
+	info, err := file.Stat()
+	if err != nil || info.Size() <= int64(limit) {
+		return err
 	}
-	if filestat.Size() < int64(filesize) {
-		return
+	tail := make([]byte, limit)
+	if _, err := file.ReadAt(tail, info.Size()-int64(limit)); err != nil {
+		return err
 	}
-	contents := make([]byte, filestat.Size())
-	nbytes, err := file.ReadAt(contents, 0)
-	if err != nil {
-		return
+	if _, err := file.WriteAt(tail, 0); err != nil {
+		return err
 	}
-	_ = file.Truncate(0)
-	_, _ = file.Write(contents[nbytes-filesize : nbytes])
+	return file.Truncate(int64(limit))
 }
 
 // Init initialises log file and logger.
 // The size limit in bytes is applied on startup and on Close.
 func Init(dir, filename string, size int) error {
+	if size < 0 {
+		return fmt.Errorf("negative log size: %d", size)
+	}
 	// Make sure the path to the logfile exists
 	err := os.MkdirAll(dir, os.ModePerm)
 	if err != nil {
@@ -41,13 +41,21 @@ func Init(dir, filename string, size int) error {
 	}
 
 	fp := filepath.Join(dir, filename)
-	file, err := os.OpenFile(fp, os.O_RDWR|os.O_APPEND|os.O_CREATE, 0644)
+	// An append-only handle cannot truncate the file on Windows.
+	file, err := os.OpenFile(fp, os.O_RDWR|os.O_CREATE, 0644)
 	if err != nil {
 		return err
 	}
 
+	if err := trim(file, size); err != nil {
+		_ = file.Close()
+		return err
+	}
+	if _, err := file.Seek(0, io.SeekEnd); err != nil {
+		_ = file.Close()
+		return err
+	}
 	logfile, logSize = file, size
-	trim(logfile, logSize)
 
 	logger = log.New(logfile, "", 0)
 	Write("\n")
@@ -83,7 +91,7 @@ func Close() {
 	}
 
 	Write("=== LOGEND ===")
-	trim(logfile, logSize)
+	_ = trim(logfile, logSize)
 
 	_ = logfile.Close()
 	logfile = nil
