@@ -5,11 +5,10 @@ import (
 	"log"
 	"os"
 	"path/filepath"
-
-	"github.com/G-Node/gin-valid/internal/config"
 )
 
 var logfile *os.File
+var logSize int
 var logger *log.Logger
 
 // trim reduces the size of a file to the provided filesize.
@@ -33,22 +32,22 @@ func trim(file *os.File, filesize int) {
 }
 
 // Init initialises log file and logger.
-func Init() error {
-	srvcfg := config.Read()
-
+// The size limit in bytes is applied on startup and on Close.
+func Init(dir, filename string, size int) error {
 	// Make sure the path to the logfile exists
-	err := os.MkdirAll(srvcfg.Dir.Log, os.ModePerm)
+	err := os.MkdirAll(dir, os.ModePerm)
 	if err != nil {
 		return err
 	}
 
-	fp := filepath.Join(srvcfg.Dir.Log, srvcfg.Label.LogFile)
-	logfile, err := os.OpenFile(fp, os.O_RDWR|os.O_APPEND|os.O_CREATE, 0644)
+	fp := filepath.Join(dir, filename)
+	file, err := os.OpenFile(fp, os.O_RDWR|os.O_APPEND|os.O_CREATE, 0644)
 	if err != nil {
 		return err
 	}
 
-	trim(logfile, srvcfg.Settings.LogSize)
+	logfile, logSize = file, size
+	trim(logfile, logSize)
 
 	logger = log.New(logfile, "", 0)
 	Write("\n")
@@ -79,10 +78,13 @@ func ShowWrite(fmtstr string, args ...interface{}) {
 
 // Close trims and closes the log file, errors are ignored.
 func Close() {
-	srvcfg := config.Read()
+	if logfile == nil {
+		return
+	}
 
 	Write("=== LOGEND ===")
-	trim(logfile, srvcfg.Settings.LogSize)
+	trim(logfile, logSize)
 
 	_ = logfile.Close()
+	logfile = nil
 }
